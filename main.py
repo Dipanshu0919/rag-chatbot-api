@@ -9,14 +9,17 @@ A production-quality Retrieval-Augmented Generation (RAG) chatbot API built with
 
 Provider switching
 ------------------
-To change the LLM provider, update only these three values in your .env file:
+Set PROVIDER in your .env file to one of: openrouter | groq | openai
 
-    BASE_URL=https://api.groq.com/openai/v1
-    API_KEY=sk-...
-    MODEL_NAME=openai/gpt-oss-120b
+    PROVIDER=groq
 
-No code changes are required. The rest of the application never knows which
-provider is active.
+Each provider has its own key/url/model variables in .env:
+
+    GROQ_API_KEY=...
+    GROQ_BASE_URL=https://api.groq.com/openai/v1
+    GROQ_MODEL=openai/gpt-oss-120b
+
+No code changes are required. Switching providers only needs a PROVIDER= change.
 """
 
 from __future__ import annotations
@@ -136,39 +139,62 @@ _conversation_store: dict[str, deque[dict[str, str]]] = {}
 # ---------------------------------------------------------------------------
 
 
+# Mapping from provider name → (api_key_env, base_url_env, model_env)
+_PROVIDER_ENV_MAP: dict[str, tuple[str, str, str]] = {
+    "openrouter": ("OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "OPENROUTER_MODEL"),
+    "groq":       ("GROQ_API_KEY",       "GROQ_BASE_URL",       "GROQ_MODEL"),
+    "openai":     ("OPENAI_API_KEY",     "OPENAI_BASE_URL",     "OPENAI_MODEL"),
+    "gemini":     ("GEMINI_API_KEY",     "GEMINI_BASE_URL",     "GEMINI_MODEL"),
+}
+
+
 class LLMClient:
     """
     A thin, provider-agnostic wrapper around the OpenAI-compatible chat API.
 
-    All provider details (base URL, API key pool, model name) are read from
-    environment variables so that switching providers requires only .env changes.
+    The active provider is selected by the PROVIDER environment variable.
+    Each provider has its own dedicated env vars in .env:
+
+        PROVIDER=openrouter
+
+        OPENROUTER_API_KEY=["sk-or-..."]   # single key or JSON array
+        OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
+        OPENROUTER_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free
+
+    Supported providers: openrouter | groq | openai | gemini
 
     API key rotation
     ----------------
-    API_KEY supports both a single key and a JSON array of keys:
+    Any *_API_KEY variable accepts both a single key and a JSON array of keys:
 
         # Single key
-        API_KEY=sk-abc123
+        GROQ_API_KEY=gsk-abc123
 
         # Multiple keys — one is picked at random on every request
-        API_KEY=["sk-key1", "sk-key2", "sk-key3"]
+        GROQ_API_KEY=["gsk-key1", "gsk-key2", "gsk-key3"]
 
     Random selection distributes requests evenly, helping avoid per-key
     rate limits when running under high load.
-
-    Supported providers (non-exhaustive):
-        - Groq         BASE_URL=https://api.groq.com/openai/v1
-        - OpenRouter   BASE_URL=https://openrouter.ai/api/v1
-        - OpenAI       BASE_URL=https://api.openai.com/v1
-        - Any other OpenAI-compatible endpoint
     """
 
     def __init__(self) -> None:
-        raw_key: str | None = os.getenv("API_KEY")
-        self._base_url: str | None = os.getenv("BASE_URL")
-        self._model: str | None = os.getenv("MODEL_NAME")
+        provider: str = (os.getenv("PROVIDER") or "openrouter").strip().lower()
 
-        # Parse API_KEY — accept a plain string or a JSON array
+        if provider not in _PROVIDER_ENV_MAP:
+            logger.warning(
+                "Unknown PROVIDER '%s'. Valid options: %s. Falling back to 'openrouter'.",
+                provider,
+                ", ".join(_PROVIDER_ENV_MAP),
+            )
+            provider = "openrouter"
+
+        key_env, url_env, model_env = _PROVIDER_ENV_MAP[provider]
+        raw_key: str | None = os.getenv(key_env)
+        self._base_url: str | None = os.getenv(url_env)
+        self._model: str | None = os.getenv(model_env)
+        self._provider: str = provider
+
+        # Parse *_API_KEY — accept a plain string or a JSON array
         self._api_keys: list[str] = []
         if raw_key:
             stripped = raw_key.strip()
@@ -179,10 +205,10 @@ class LLMClient:
                     if isinstance(parsed, list):
                         self._api_keys = [k.strip() for k in parsed if k.strip()]
                     else:
-                        logger.warning("API_KEY JSON is not a list — treating as single key.")
+                        logger.warning("%s JSON is not a list — treating as single key.", key_env)
                         self._api_keys = [stripped]
                 except json.JSONDecodeError:
-                    logger.warning("API_KEY looks like a JSON array but failed to parse — treating as single key.")
+                    logger.warning("%s looks like a JSON array but failed to parse — treating as single key.", key_env)
                     self._api_keys = [stripped]
             else:
                 # Plain single key
@@ -190,12 +216,14 @@ class LLMClient:
 
         if not self._api_keys:
             logger.warning(
-                "API_KEY environment variable is not set. "
-                "Requests to /chat will fail until it is configured."
+                "%s environment variable is not set. "
+                "Requests to /chat will fail until it is configured.",
+                key_env,
             )
         else:
             logger.info(
-                "LLMClient initialised | keys=%d | base_url=%s | model=%s",
+                "LLMClient initialised | provider=%s | keys=%d | base_url=%s | model=%s",
+                provider,
                 len(self._api_keys),
                 self._base_url or "(openai default)",
                 self._model or "(not set)",
@@ -203,13 +231,15 @@ class LLMClient:
 
         if not self._base_url:
             logger.warning(
-                "BASE_URL environment variable is not set. "
-                "Defaulting to the official OpenAI endpoint."
+                "%s environment variable is not set. "
+                "Defaulting to the official OpenAI endpoint.",
+                url_env,
             )
         if not self._model:
             logger.warning(
-                "MODEL_NAME environment variable is not set. "
-                "Requests to /chat will fail until it is configured."
+                "%s environment variable is not set. "
+                "Requests to /chat will fail until it is configured.",
+                model_env,
             )
 
     def _get_client(self) -> OpenAI:
