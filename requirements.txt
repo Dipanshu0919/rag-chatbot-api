@@ -1,0 +1,27 @@
+# Core API Framework
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+
+# LLM — OpenAI-compatible SDK (works with Groq, OpenRouter, OpenAI, etc.)
+openai>=1.30.0
+
+# LlamaIndex core + document loaders
+llama-index-core==0.12.5
+llama-index-readers-file==0.4.6
+
+# Embeddings - sentence-transformers (HuggingFace local)
+llama-index-embeddings-huggingface==0.5.2
+sentence-transformers==3.3.1
+
+# Document parsing
+pypdf==5.1.0
+python-docx==1.1.2
+beautifulsoup4==4.12.3
+html2text==2024.2.26
+
+# Utilities
+python-multipart==0.0.17
+pydantic==2.10.4
+pydantic-settings==2.7.0
+
+python-dotenv
